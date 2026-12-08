@@ -1,0 +1,731 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Happy Birthday · 木鱼</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&display=swap"
+    rel="stylesheet"
+  />
+
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #05070f; }
+    body { font-family: 'Cormorant Garamond', 'Times New Roman', serif; color: #dbe4f0; }
+    canvas#scene { display: block; position: fixed; inset: 0; width: 100%; height: 100%; }
+    .ui { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
+    .header {
+      position: absolute; top: 3.5vh; left: 0; right: 0;
+      display: flex; flex-direction: column; align-items: center; gap: 0.35em;
+    }
+    .title {
+      font-size: clamp(28px, 4.4vw, 54px); font-weight: 500;
+      letter-spacing: 0.07em; line-height: 1.15; color: #f2e3b8;
+      text-shadow: 0 0 14px rgba(245,225,160,0.55), 0 0 38px rgba(230,195,110,0.30), 0 0 80px rgba(210,170,80,0.18);
+    }
+    .to {
+      font-size: clamp(13px, 1.5vw, 20px); font-weight: 400;
+      letter-spacing: 0.24em; color: #e2e9f3;
+      text-shadow: 0 0 12px rgba(185,215,255,0.55);
+    }
+    .signature {
+      position: absolute; right: 4vw; bottom: 5.5vh;
+      font-size: clamp(13px, 1.2vw, 18px); letter-spacing: 0.16em;
+      color: #e2e9f3; text-shadow: 0 0 12px rgba(185,215,255,0.50);
+    }
+    .hint {
+      position: absolute; left: 0; right: 0; bottom: 2.4vh; text-align: center;
+      font-size: clamp(10px, 0.95vw, 13px); letter-spacing: 0.30em;
+      text-transform: uppercase; color: rgba(198,214,236,0.55);
+      text-shadow: 0 0 10px rgba(150,190,255,0.30);
+    }
+    .title, .to, .signature, .hint { opacity: 0; transition: opacity 2s ease; }
+    .show { opacity: 1; }
+  </style>
+</head>
+
+<body>
+  <canvas id="scene"></canvas>
+
+  <div class="ui">
+    <div class="header">
+      <h1 class="title" id="title">Happy Birthday</h1>
+      <p class="to" id="to">To：木鱼</p>
+    </div>
+    <div class="signature" id="signature">yours X</div>
+    <div class="hint" id="hint">Move your mouse / finger to rotate</div>
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+
+    /* =========================================================
+       0. 基础环境
+       ========================================================= */
+    const canvas = document.getElementById('scene');
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setClearColor(0x05070f, 1);
+
+    const scene = new THREE.Scene();
+
+    const camera = new THREE.PerspectiveCamera(
+      45, window.innerWidth / window.innerHeight, 0.1, 2000
+    );
+    camera.position.set(0, 4, 72);
+    camera.lookAt(0, 3, 0);
+
+    /* =========================================================
+       1. 通用圆形粒子贴图
+       ========================================================= */
+    function makeParticleTexture() {
+      const size = 64;
+      const c = document.createElement('canvas');
+      c.width = c.height = size;
+      const ctx = c.getContext('2d');
+      const g = ctx.createRadialGradient(size/2, size/2, 0, size/2, size/2, size/2);
+      g.addColorStop(0.00, 'rgba(255,255,255,1)');
+      g.addColorStop(0.30, 'rgba(255,255,255,0.72)');
+      g.addColorStop(0.68, 'rgba(198,224,255,0.16)');
+      g.addColorStop(1.00, 'rgba(180,210,255,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, size, size);
+      const tex = new THREE.CanvasTexture(c);
+      tex.minFilter = THREE.LinearFilter;
+      return tex;
+    }
+    const DOT_TEX = makeParticleTexture();
+
+    /* =========================================================
+       2. 三层圆柱蛋糕（3D 粒子，半径逐层递减，彩虹渐变）
+       ========================================================= */
+    const LAYERS = [
+      { rBottom: 14, rTop: 13.5, height: 7, yBase: -12 },
+      { rBottom: 10.5, rTop: 10, height: 6, yBase: -5 },
+      { rBottom: 7.2, rTop: 6.8, height: 5.5, yBase: 1 }
+    ];
+
+    const Y_BOTTOM = -12;
+    const Y_TOP = 6.5;
+
+    const CAKE_COUNT_PER_LAYER = 4500;
+    const CAKE_TOTAL = CAKE_COUNT_PER_LAYER * LAYERS.length;
+
+    const cakeFinal = new Float32Array(CAKE_TOTAL * 3);
+    const cakeStart = new Float32Array(CAKE_TOTAL * 3);
+    const cakeBaseCol = new Float32Array(CAKE_TOTAL * 3);
+    const cakeDelay = new Float32Array(CAKE_TOTAL);
+
+    const tmpCol = new THREE.Color();
+    function rainbowColor(t) {
+      tmpCol.setHSL(t, 0.9, 0.6);
+      return tmpCol;
+    }
+
+    let cakeIdx = 0;
+    LAYERS.forEach((layer) => {
+      for (let i = 0; i < CAKE_COUNT_PER_LAYER; i++) {
+        const k = cakeIdx * 3;
+        const tLocal = Math.random();
+        const y = layer.yBase + tLocal * layer.height;
+        const tGlobal = (y - Y_BOTTOM) / (Y_TOP - Y_BOTTOM);
+
+        const rMax = layer.rBottom * (1 - tLocal) + layer.rTop * tLocal;
+        let r, angle;
+
+        if (Math.random() < 0.7) {
+          r = rMax * (0.92 + Math.random() * 0.16);
+          angle = Math.random() * Math.PI * 2;
+        } else {
+          r = Math.sqrt(Math.random()) * rMax;
+          angle = Math.random() * Math.PI * 2;
+        }
+
+        const fx = Math.cos(angle) * r;
+        const fz = Math.sin(angle) * r;
+
+        cakeFinal[k] = fx;
+        cakeFinal[k + 1] = y + (Math.random() - 0.5) * 0.2;
+        cakeFinal[k + 2] = fz;
+
+        const u = Math.random() * 2 - 1;
+        const th = Math.random() * Math.PI * 2;
+        const s = Math.sqrt(1 - u * u);
+        const spread = 18 + Math.random() * 30;
+
+        cakeStart[k] = fx + s * Math.cos(th) * spread;
+        cakeStart[k + 1] = y + u * spread * 0.8 + (Math.random() - 0.5) * 10;
+        cakeStart[k + 2] = fz + s * Math.sin(th) * spread;
+
+        const col = rainbowColor(tGlobal);
+        const boost = 0.85 + Math.random() * 0.32;
+        cakeBaseCol[k] = Math.min(1, col.r * boost);
+        cakeBaseCol[k + 1] = Math.min(1, col.g * boost);
+        cakeBaseCol[k + 2] = Math.min(1, col.b * boost);
+
+        cakeDelay[cakeIdx] = Math.random() * 1.3;
+        cakeIdx++;
+      }
+    });
+
+    const cakeGeo = new THREE.BufferGeometry();
+    const cakePosArr = new Float32Array(cakeStart);
+    const cakeColArr = new Float32Array(CAKE_TOTAL * 3);
+
+    cakeGeo.setAttribute('position', new THREE.BufferAttribute(cakePosArr, 3));
+    cakeGeo.setAttribute('color', new THREE.BufferAttribute(cakeColArr, 3));
+
+    const cakeMat = new THREE.PointsMaterial({
+      size: 0.24, map: DOT_TEX, vertexColors: true,
+      transparent: true, blending: THREE.AdditiveBlending,
+      depthWrite: false, sizeAttenuation: true
+    });
+
+    const cakePoints = new THREE.Points(cakeGeo, cakeMat);
+
+    /* =========================================================
+       3. 金黄螺旋光线
+       ========================================================= */
+    const SPIRAL_TURNS = 3.5;
+    const SPIRAL_PER = 2200;
+    const SPIRAL_ARMS = 2;
+    const SPIRAL_TOTAL = SPIRAL_PER * SPIRAL_ARMS;
+
+    const spPosArr = new Float32Array(SPIRAL_TOTAL * 3);
+    const spColArr = new Float32Array(SPIRAL_TOTAL * 3);
+    const spBaseCol = new Float32Array(SPIRAL_TOTAL * 3);
+    const spT = new Float32Array(SPIRAL_TOTAL);
+
+    const radiusAtY = (y) => {
+      if (y <= LAYERS[0].yBase) return LAYERS[0].rBottom;
+      if (y >= LAYERS[2].yBase + LAYERS[2].height) return LAYERS[2].rTop;
+      for (let i = 0; i < LAYERS.length; i++) {
+        const L = LAYERS[i];
+        if (y >= L.yBase && y <= L.yBase + L.height) {
+          return L.rBottom;
+        }
+      }
+      return 7;
+    };
+
+    let spIdx = 0;
+    for (let arm = 0; arm < SPIRAL_ARMS; arm++) {
+      for (let i = 0; i < SPIRAL_PER; i++) {
+        const k = spIdx * 3;
+        const t = i / (SPIRAL_PER - 1);
+
+        const y = Y_BOTTOM + t * (Y_TOP - Y_BOTTOM);
+        const rBase = radiusAtY(y) * 1.18 + 0.5;
+
+        const ang = arm * Math.PI + t * SPIRAL_TURNS * Math.PI * 2;
+
+        const jr = rBase + (Math.random() - 0.5) * 0.3;
+        const jy = y + (Math.random() - 0.5) * 0.3;
+        const ja = ang + (Math.random() - 0.5) * 0.06;
+
+        spPosArr[k] = Math.cos(ja) * jr;
+        spPosArr[k + 1] = jy;
+        spPosArr[k + 2] = Math.sin(ja) * jr;
+
+        const bright = 0.70 + Math.random() * 0.50;
+        spBaseCol[k] = 1.00 * bright;
+        spBaseCol[k + 1] = 0.84 * bright;
+        spBaseCol[k + 2] = 0.36 * bright;
+
+        spT[spIdx] = t;
+        spIdx++;
+      }
+    }
+
+    const spGeo = new THREE.BufferGeometry();
+    spGeo.setAttribute('position', new THREE.BufferAttribute(spPosArr, 3));
+    spGeo.setAttribute('color', new THREE.BufferAttribute(spColArr, 3));
+
+    const spMat = new THREE.PointsMaterial({
+      size: 0.34, map: DOT_TEX, vertexColors: true,
+      transparent: true, blending: THREE.AdditiveBlending,
+      depthWrite: false, sizeAttenuation: true
+    });
+
+    const spiralPoints = new THREE.Points(spGeo, spMat);
+
+    /* =========================================================
+       4. 数字蜡烛 "1" 和 "7"（固定，不随蛋糕旋转）
+       ========================================================= */
+    function makeNumberTexture(number) {
+      const size = 256;
+      const c = document.createElement('canvas');
+      c.width = c.height = size;
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0, 0, size, size);
+
+      ctx.shadowColor = 'rgba(255, 200, 100, 0.95)';
+      ctx.shadowBlur = 30;
+      ctx.font = 'bold 160px "Cormorant Garamond", "Times New Roman", serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      const grad = ctx.createLinearGradient(0, 0, 0, size);
+      grad.addColorStop(0, '#fff5d6');
+      grad.addColorStop(0.4, '#ffd966');
+      grad.addColorStop(0.7, '#f0b840');
+      grad.addColorStop(1, '#e0a030');
+      ctx.fillStyle = grad;
+
+      ctx.fillText(number, size / 2, size / 2 + 10);
+
+      ctx.shadowBlur = 0;
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(255, 240, 200, 0.9)';
+      ctx.strokeText(number, size / 2, size / 2 + 10);
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.minFilter = THREE.LinearFilter;
+      return tex;
+    }
+
+    const tex1 = makeNumberTexture('1');
+    const tex7 = makeNumberTexture('7');
+
+    const candleMat1 = new THREE.SpriteMaterial({
+      map: tex1, transparent: true, blending: THREE.AdditiveBlending,
+      depthWrite: false, opacity: 0
+    });
+    const candleMat7 = new THREE.SpriteMaterial({
+      map: tex7, transparent: true, blending: THREE.AdditiveBlending,
+      depthWrite: false, opacity: 0
+    });
+
+    const topLayer = LAYERS[2];
+    const candleY = topLayer.yBase + topLayer.height + 2.8;
+
+    const candle1 = new THREE.Sprite(candleMat1);
+    candle1.position.set(-1.8, candleY, 0);
+    candle1.scale.set(4, 4, 1);
+
+    const candle7 = new THREE.Sprite(candleMat7);
+    candle7.position.set(1.8, candleY, 0);
+    candle7.scale.set(4, 4, 1);
+
+    scene.add(candle1);
+    scene.add(candle7);
+
+    /* =========================================================
+       5. 3D 粒子火苗（尺寸缩小，独立随机风向，风吹感）
+       ========================================================= */
+    function makeFlameParticleTexture() {
+      const size = 32;
+      const c = document.createElement('canvas');
+      c.width = c.height = size;
+      const ctx = c.getContext('2d');
+      const g = ctx.createRadialGradient(size/2, size/2, 0, size/2, size/2, size/2);
+      g.addColorStop(0.00, 'rgba(255,255,240,1)');
+      g.addColorStop(0.40, 'rgba(255,230,140,0.9)');
+      g.addColorStop(0.75, 'rgba(255,160,60,0.5)');
+      g.addColorStop(1.00, 'rgba(255,100,20,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, size, size);
+      return new THREE.CanvasTexture(c);
+    }
+    const FLAME_PARTICLE_TEX = makeFlameParticleTexture();
+
+    /* 创建3D粒子火苗（尺寸缩小） */
+    function createFlameParticles(baseX, baseY, baseZ) {
+      const count = 160; // 粒子数略减，配合小尺寸
+      const geo = new THREE.BufferGeometry();
+      const pos = new Float32Array(count * 3);
+      const col = new Float32Array(count * 3);
+      const basePos = new Float32Array(count * 3);
+      const phase = new Float32Array(count);
+      const heightRatio = new Float32Array(count);
+
+      // 尺寸缩放因子：原来是 2.2 高度，0.5 半径，现在缩到 0.7 倍
+      const scaleFactor = 0.7;
+
+      for (let i = 0; i < count; i++) {
+        const k = i * 3;
+        const t = Math.pow(Math.random(), 0.7);
+
+        const h = t * 2.2 * scaleFactor; // 高度缩小
+        let radius;
+        if (t < 0.3) {
+          radius = 0.35 * (t / 0.3);
+        } else if (t < 0.7) {
+          radius = 0.35 + 0.15 * ((t - 0.3) / 0.4);
+        } else {
+          radius = 0.5 * (1 - (t - 0.7) / 0.3);
+        }
+        radius = Math.max(0.03, radius * (0.6 + Math.random() * 0.8)) * scaleFactor; // 半径缩小
+
+        const angle = Math.random() * Math.PI * 2;
+        const x = Math.cos(angle) * radius;
+        const z = Math.sin(angle) * radius;
+        const jitterY = (Math.random() - 0.5) * 0.15 * scaleFactor;
+
+        const px = baseX + x;
+        const py = baseY + h + jitterY;
+        const pz = baseZ + z;
+
+        pos[k] = px;
+        pos[k + 1] = py;
+        pos[k + 2] = pz;
+
+        basePos[k] = px;
+        basePos[k + 1] = py;
+        basePos[k + 2] = pz;
+
+        phase[i] = Math.random() * Math.PI * 2;
+        heightRatio[i] = t;
+
+        // 颜色
+        const colorT = t;
+        let r, g, b;
+        if (colorT < 0.4) {
+          const f = colorT / 0.4;
+          r = 1.0;
+          g = 0.95 - f * 0.15;
+          b = 0.6 - f * 0.4;
+        } else {
+          const f = (colorT - 0.4) / 0.6;
+          r = 1.0;
+          g = 0.8 - f * 0.5;
+          b = 0.2 - f * 0.2;
+        }
+        col[k] = Math.min(1, r * (0.9 + Math.random() * 0.2));
+        col[k + 1] = Math.min(1, g * (0.9 + Math.random() * 0.2));
+        col[k + 2] = Math.min(1, b * (0.9 + Math.random() * 0.2));
+      }
+
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+
+      const mat = new THREE.PointsMaterial({
+        size: 0.15, // 粒子也缩小
+        map: FLAME_PARTICLE_TEX,
+        vertexColors: true,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        sizeAttenuation: true,
+        opacity: 0
+      });
+
+      const points = new THREE.Points(geo, mat);
+      points.userData.basePositions = basePos;
+      points.userData.phases = phase;
+      points.userData.heightRatios = heightRatio;
+      return points;
+    }
+
+    /* 在 "1" 和 "7" 上方各创建一个小火苗 */
+    const flame1 = createFlameParticles(-1.8, candleY + 1.9, 0);
+    const flame7 = createFlameParticles(1.8, candleY + 1.9, 0);
+    scene.add(flame1);
+    scene.add(flame7);
+
+    /* 为两个火苗分别初始化独立的风参数 */
+    const wind1 = {
+      dirX: 0, dirZ: 0,
+      strength: 0.5,
+      targetDirX: 0, targetDirZ: 0, targetStrength: 0.5,
+      nextChange: 0
+    };
+    const wind2 = {
+      dirX: 0, dirZ: 0,
+      strength: 0.5,
+      targetDirX: 0, targetDirZ: 0, targetStrength: 0.5,
+      nextChange: 0
+    };
+
+    /* 随机更新风向的函数 */
+    function updateWind(wind, t, dt) {
+      // 每隔一段时间随机改变风向和强度
+      if (t > wind.nextChange) {
+        const angle = Math.random() * Math.PI * 2;
+        const mag = 0.3 + Math.random() * 0.9; // 0.3 ~ 1.2
+        wind.targetDirX = Math.cos(angle) * mag;
+        wind.targetDirZ = Math.sin(angle) * mag;
+        wind.targetStrength = 0.4 + Math.random() * 0.8; // 0.4 ~ 1.2
+        wind.nextChange = t + 0.8 + Math.random() * 1.8; // 0.8~2.6 秒后再次改变
+      }
+      // 平滑过渡到目标
+      wind.dirX += (wind.targetDirX - wind.dirX) * 0.02;
+      wind.dirZ += (wind.targetDirZ - wind.dirZ) * 0.02;
+      wind.strength += (wind.targetStrength - wind.strength) * 0.02;
+    }
+
+    /* =========================================================
+       6. 蛋糕组：蛋糕粒子 + 螺旋
+       ========================================================= */
+    const cakeGroup = new THREE.Group();
+    cakeGroup.add(cakePoints);
+    cakeGroup.add(spiralPoints);
+    scene.add(cakeGroup);
+
+    /* =========================================================
+       7. 下雪背景
+       ========================================================= */
+    const SNOW_COUNT = 1000;
+    const SNOW_AREA_X = 60;
+    const SNOW_AREA_Y = 40;
+    const SNOW_AREA_Z = 35;
+
+    const snowGeo = new THREE.BufferGeometry();
+    const snowPos = new Float32Array(SNOW_COUNT * 3);
+    const snowX0 = new Float32Array(SNOW_COUNT);
+    const snowSpd = new Float32Array(SNOW_COUNT);
+    const snowAmp = new Float32Array(SNOW_COUNT);
+    const snowPhs = new Float32Array(SNOW_COUNT);
+
+    for (let i = 0; i < SNOW_COUNT; i++) {
+      const k = i * 3;
+      snowX0[i] = (Math.random() * 2 - 1) * SNOW_AREA_X;
+      snowPos[k] = snowX0[i];
+      snowPos[k + 1] = (Math.random() * 2 - 1) * SNOW_AREA_Y;
+      snowPos[k + 2] = (Math.random() * 2 - 1) * SNOW_AREA_Z - 5;
+      snowSpd[i] = 1.1 + Math.random() * 2.2;
+      snowAmp[i] = 0.4 + Math.random() * 1.3;
+      snowPhs[i] = Math.random() * Math.PI * 2;
+    }
+    snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
+
+    const snowMat = new THREE.PointsMaterial({
+      size: 0.42, map: DOT_TEX, color: 0xdfeaff,
+      transparent: true, opacity: 0.85,
+      blending: THREE.AdditiveBlending, depthWrite: false,
+      sizeAttenuation: true
+    });
+    const snow = new THREE.Points(snowGeo, snowMat);
+    scene.add(snow);
+
+    /* =========================================================
+       8. 旋转控制变量
+       ========================================================= */
+    let autoRot = 0;
+    let mouseOffset = 0;
+    let mouseTargetOffset = 0;
+
+    window.addEventListener('mousemove', (e) => {
+      const nx = (e.clientX / window.innerWidth) * 2 - 1;
+      mouseTargetOffset = nx * Math.PI;
+    });
+
+    window.addEventListener('touchmove', (e) => {
+      if (e.touches.length > 0) {
+        const nx = (e.touches[0].clientX / window.innerWidth) * 2 - 1;
+        mouseTargetOffset = nx * Math.PI;
+      }
+    }, { passive: true });
+
+    /* =========================================================
+       9. 文字淡入
+       ========================================================= */
+    setTimeout(() => document.getElementById('title').classList.add('show'), 3200);
+    setTimeout(() => document.getElementById('to').classList.add('show'), 3800);
+    setTimeout(() => document.getElementById('signature').classList.add('show'), 4500);
+    setTimeout(() => document.getElementById('hint').classList.add('show'), 5300);
+
+    /* =========================================================
+       10. 主循环
+       ========================================================= */
+    const clock = new THREE.Clock();
+    let elapsed = 0;
+
+    const SP_START = 2.6;
+    const SP_SPREAD = 2.0;
+    const SP_FADE = 0.75;
+
+    const CANDLE_IN = 4.2;
+    const CANDLE_IN_DUR = 1.2;
+
+    let introDone = false;
+
+    function animate() {
+      requestAnimationFrame(animate);
+
+      const dt = Math.min(clock.getDelta(), 0.05);
+      elapsed += dt;
+      const t = elapsed;
+
+      /* ---------- 开场：飞入 + 360° 旋转 ---------- */
+      if (t < 4.0) {
+        const rp = Math.min(1, t / 4.0);
+        const e = 1 - Math.pow(1 - rp, 3);
+        autoRot = -Math.PI * 2 * (1 - e);
+        const scale = 0.2 + 0.8 * e;
+        cakeGroup.scale.set(scale, scale, scale);
+        cakeGroup.position.y = 4 * (1 - e);
+      } else {
+        if (!introDone) {
+          cakeGroup.scale.set(1, 1, 1);
+          cakeGroup.position.y = 0;
+          introDone = true;
+        }
+        autoRot += dt * 0.45;
+      }
+
+      /* ---------- 鼠标偏移平滑跟随 ---------- */
+      if (t > 3.4) {
+        mouseOffset += (mouseTargetOffset - mouseOffset) * 0.055;
+      }
+
+      /* ---------- 最终旋转 = 自动旋转 + 鼠标偏移 ---------- */
+      cakeGroup.rotation.y = autoRot + mouseOffset;
+
+      /* ---------- 蛋糕粒子飞入 + 彩虹渐显 ---------- */
+      for (let i = 0; i < CAKE_TOTAL; i++) {
+        const k = i * 3;
+        const p = Math.min(1, Math.max(0, (t - 0.15 - cakeDelay[i]) / 2.2));
+        const e = 1 - Math.pow(1 - p, 3);
+
+        if (e < 1) {
+          cakePosArr[k] = cakeStart[k] + (cakeFinal[k] - cakeStart[k]) * e;
+          cakePosArr[k + 1] = cakeStart[k + 1] + (cakeFinal[k + 1] - cakeStart[k + 1]) * e;
+          cakePosArr[k + 2] = cakeStart[k + 2] + (cakeFinal[k + 2] - cakeStart[k + 2]) * e;
+        } else {
+          cakePosArr[k] = cakeFinal[k];
+          cakePosArr[k + 1] = cakeFinal[k + 1];
+          cakePosArr[k + 2] = cakeFinal[k + 2];
+        }
+
+        const vis = Math.min(1, p * 2.2);
+        cakeColArr[k] = cakeBaseCol[k] * vis;
+        cakeColArr[k + 1] = cakeBaseCol[k + 1] * vis;
+        cakeColArr[k + 2] = cakeBaseCol[k + 2] * vis;
+      }
+      cakeGeo.attributes.position.needsUpdate = true;
+      cakeGeo.attributes.color.needsUpdate = true;
+
+      /* ---------- 金色螺旋：从底向顶缠绕显现 ---------- */
+      for (let i = 0; i < SPIRAL_TOTAL; i++) {
+        const k = i * 3;
+        const tn = spT[i];
+
+        const p = Math.min(1, Math.max(0, (t - SP_START - tn * SP_SPREAD) / SP_FADE));
+        if (p <= 0) {
+          spColArr[k] = spColArr[k + 1] = spColArr[k + 2] = 0;
+          continue;
+        }
+
+        const pulse = 0.76 + 0.24 * Math.sin(t * 4.0 - tn * 12.0);
+        const a = p * pulse;
+
+        spColArr[k] = spBaseCol[k] * a;
+        spColArr[k + 1] = spBaseCol[k + 1] * a;
+        spColArr[k + 2] = spBaseCol[k + 2] * a;
+      }
+      spGeo.attributes.color.needsUpdate = true;
+
+      /* ---------- 数字蜡烛：淡入 + 轻微闪烁（固定不旋转） ---------- */
+      const candleP = Math.min(1, Math.max(0, (t - CANDLE_IN) / CANDLE_IN_DUR));
+      candleMat1.opacity = candleP;
+      candleMat7.opacity = candleP;
+
+      const flicker = 1 + 0.04 * Math.sin(t * 4.5);
+      candle1.scale.set(4 * candleP * flicker, 4 * candleP * flicker, 1);
+      candle7.scale.set(4 * candleP * flicker, 4 * candleP * flicker, 1);
+
+      /* ---------- 3D 粒子火苗：独立随机风向 + 风吹感 ---------- */
+      const flameP = candleP;
+
+      // 更新两个火苗各自的风参数
+      updateWind(wind1, t, dt);
+      updateWind(wind2, t, dt);
+
+      // 火苗1风吹效果（使用 wind1）
+      const pos1 = flame1.geometry.attributes.position.array;
+      const base1 = flame1.userData.basePositions;
+      const phase1 = flame1.userData.phases;
+      const hr1 = flame1.userData.heightRatios;
+      for (let i = 0; i < pos1.length / 3; i++) {
+        const k = i * 3;
+        const ph = phase1[i];
+        const hRatio = hr1[i];
+
+        const hFactor = 0.2 + hRatio * 0.9;
+
+        // 主风偏移（整体倾斜，使用 wind1 的方向和强度）
+        const windX = wind1.dirX * wind1.strength * hFactor;
+        const windZ = wind1.dirZ * wind1.strength * hFactor;
+
+        // 湍流（小型随机波动，幅度较大，也使用 wind1 的强度调制）
+        const turbAmp = 0.15 * (0.5 + wind1.strength * 0.5);
+        const turbX = Math.sin(t * 4.0 + ph * 3.0) * turbAmp * (0.3 + hRatio);
+        const turbZ = Math.cos(t * 3.5 + ph * 2.7) * turbAmp * (0.3 + hRatio);
+        const turbY = Math.sin(t * 5.0 + ph * 4.0) * 0.08 * hRatio;
+
+        pos1[k] = base1[k] + windX + turbX;
+        pos1[k + 1] = base1[k + 1] + turbY + Math.abs(windX) * 0.08;
+        pos1[k + 2] = base1[k + 2] + windZ + turbZ;
+      }
+      flame1.geometry.attributes.position.needsUpdate = true;
+      flame1.material.opacity = flameP * 0.92;
+
+      // 火苗7风吹效果（使用 wind2）
+      const pos7 = flame7.geometry.attributes.position.array;
+      const base7 = flame7.userData.basePositions;
+      const phase7 = flame7.userData.phases;
+      const hr7 = flame7.userData.heightRatios;
+      for (let i = 0; i < pos7.length / 3; i++) {
+        const k = i * 3;
+        const ph = phase7[i];
+        const hRatio = hr7[i];
+        const hFactor = 0.2 + hRatio * 0.9;
+
+        const windX = wind2.dirX * wind2.strength * hFactor;
+        const windZ = wind2.dirZ * wind2.strength * hFactor;
+
+        const turbAmp = 0.15 * (0.5 + wind2.strength * 0.5);
+        const turbX = Math.sin(t * 4.2 + ph * 3.1 + 2.0) * turbAmp * (0.3 + hRatio);
+        const turbZ = Math.cos(t * 3.7 + ph * 2.8 + 1.5) * turbAmp * (0.3 + hRatio);
+        const turbY = Math.sin(t * 5.2 + ph * 4.1 + 1.2) * 0.08 * hRatio;
+
+        pos7[k] = base7[k] + windX + turbX;
+        pos7[k + 1] = base7[k + 1] + turbY + Math.abs(windX) * 0.08;
+        pos7[k + 2] = base7[k + 2] + windZ + turbZ;
+      }
+      flame7.geometry.attributes.position.needsUpdate = true;
+      flame7.material.opacity = flameP * 0.92;
+
+      /* ---------- 下雪 ---------- */
+      for (let i = 0; i < SNOW_COUNT; i++) {
+        const k = i * 3;
+        snowPos[k + 1] -= snowSpd[i] * dt;
+        if (snowPos[k + 1] < -SNOW_AREA_Y) {
+          snowPos[k + 1] = SNOW_AREA_Y;
+          snowX0[i] = (Math.random() * 2 - 1) * SNOW_AREA_X;
+        }
+        snowPos[k] = snowX0[i] + Math.sin(t * 0.6 + snowPhs[i]) * snowAmp[i];
+      }
+      snowGeo.attributes.position.needsUpdate = true;
+
+      renderer.render(scene, camera);
+    }
+
+    animate();
+
+    /* =========================================================
+       11. 自适应
+       ========================================================= */
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    });
+  </script>
+</body>
+</html>
